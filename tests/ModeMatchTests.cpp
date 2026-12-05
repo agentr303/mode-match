@@ -619,6 +619,123 @@ public:
             expectLessThan(closest, 0.01f, juce::String(f) + " Hz within 1 cent");
             expectEquals(near, 1, juce::String(f) + " Hz: one partial, not one per window");
         }
+
+        // Harmonic series: harmonics first..last of a note, amplitude amp / n.
+        const auto series = [rate](Buffer& out, double midi, float amp, int first, int last)
+        {
+            const double f0 = 440.0 * std::pow(2.0, (midi - 69.0) / 12.0);
+            for (int n = first; n <= last; ++n)
+            {
+                const double step = 2.0 * juce::MathConstants<double>::pi * f0 * n / rate;
+                for (std::size_t i = 0; i < out.size(); ++i)
+                    out[i] += amp / static_cast<float>(n) * static_cast<float>(std::sin(step * static_cast<double>(i) + n * 0.7));
+            }
+        };
+        const auto run = [rate](const Buffer& audio)
+        {
+            rk::SpiralAnalyzer sa;
+            sa.prepare(rate);
+            sa.push(audio.data(), static_cast<int>(audio.size()));
+            return sa;
+        };
+        const auto describe = [](const rk::SpiralAnalyzer& sa)
+        {
+            juce::String s;
+            for (const auto& n : sa.notes())
+                s << juce::String(n.midi, 2) << (n.inferred ? "(inferred) " : " ");
+            return s.trim();
+        };
+
+        beginTest("Notes: one harmonic tone (C3, 10 harmonics) is one note, its harmonics grouped under it");
+        {
+            Buffer audio(static_cast<std::size_t>(rate), 0.0f);
+            series(audio, 48.0, 0.3f, 1, 10);
+            const auto sa = run(audio);
+            expectEquals(static_cast<int>(sa.notes().size()), 1, describe(sa));
+            if (! sa.notes().empty())
+            {
+                expectWithinAbsoluteError(sa.notes().front().midi, 48.0f, 0.02f, "at C3");
+                expect(! sa.notes().front().inferred, "its fundamental is there");
+            }
+            int grouped = 0;
+            for (const auto& p : sa.partials())
+                if (p.note == 0 && p.harmonic >= 2)
+                    ++grouped;
+            expectGreaterOrEqual(grouped, 8, "harmonics 2..10 belong to it");
+        }
+
+        beginTest("Notes: a C major triad (C3 E3 G3, shared overtones) is three notes and no more");
+        {
+            Buffer audio(static_cast<std::size_t>(rate), 0.0f);
+            for (const double m : { 48.0, 52.0, 55.0 })
+                series(audio, m, 0.15f, 1, 8);
+            const auto sa = run(audio);
+            expectEquals(static_cast<int>(sa.notes().size()), 3, describe(sa));
+            for (const double m : { 48.0, 52.0, 55.0 })
+            {
+                bool hit = false;
+                for (const auto& n : sa.notes())
+                    hit = hit || std::abs(n.midi - static_cast<float>(m)) < 0.05f;
+                expect(hit, "note " + juce::String(m) + " in " + describe(sa));
+            }
+        }
+
+        beginTest("Notes: a bass whose fundamental is 30 dB under its 2nd harmonic is found at C2, marked inferred");
+        {
+            Buffer audio(static_cast<std::size_t>(rate), 0.0f);
+            series(audio, 36.0, 0.4f, 2, 8);
+            series(audio, 36.0, 0.0063f, 1, 1); // the 2nd harmonic is 0.2
+            const auto sa = run(audio);
+            expectEquals(static_cast<int>(sa.notes().size()), 1, describe(sa));
+            if (! sa.notes().empty())
+            {
+                expectWithinAbsoluteError(sa.notes().front().midi, 36.0f, 0.05f, "at C2");
+                expect(sa.notes().front().inferred, "inferred");
+            }
+        }
+
+        // Eight notes, none an octave or a 12th of another (those are taken as harmonics: the known limit).
+        const std::array<double, 8> dense { 36.0, 46.0, 52.0, 57.0, 59.0, 62.0, 63.0, 68.0 };
+        beginTest("Notes: a dense spectrum (8 notes x 12 harmonics) keeps each update well inside its 20 ms");
+        {
+            Buffer audio(static_cast<std::size_t>(2.0 * rate), 0.0f);
+            for (const double m : dense)
+                series(audio, m, 0.08f, 1, 12);
+            rk::SpiralAnalyzer sa;
+            sa.prepare(rate);
+            sa.push(audio.data(), static_cast<int>(rate)); // fill the frames
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            sa.push(audio.data() + static_cast<int>(rate), static_cast<int>(rate)); // 50 updates
+            const double perUpdate = (juce::Time::getMillisecondCounterHiRes() - start) / 50.0;
+            logMessage(juce::String(static_cast<int>(sa.partials().size())) + " partials, " + juce::String(static_cast<int>(sa.notes().size()))
+                       + " notes, " + juce::String(perUpdate, 3) + " ms per update (FFTs included): " + describe(sa));
+            expectLessThan(perUpdate, 10.0, "ms per update");
+            int hits = 0;
+            for (const double m : dense)
+                for (const auto& n : sa.notes())
+                    if (std::abs(n.midi - static_cast<float>(m)) < 0.05f)
+                    {
+                        ++hits;
+                        break;
+                    }
+            expectGreaterOrEqual(hits, 7, "of the 8 notes found: " + describe(sa));
+            for (const auto& n : sa.notes())
+                expectGreaterOrEqual(n.midi, 35.5f, "no phantom root below the chord");
+        }
+
+        beginTest("Notes: a pure loud sine is a note; a lone quiet peak beside a note is not");
+        {
+            Buffer sine(static_cast<std::size_t>(rate), 0.0f);
+            series(sine, 69.0, 0.5f, 1, 1);
+            const auto pure = run(sine);
+            expectEquals(static_cast<int>(pure.notes().size()), 1, describe(pure));
+
+            Buffer mixed(static_cast<std::size_t>(rate), 0.0f);
+            series(mixed, 48.0, 0.3f, 1, 8);
+            series(mixed, 73.3, 0.004f, 1, 1); // ~ -40 dB, not on a harmonic of C3
+            const auto sa = run(mixed);
+            expectEquals(static_cast<int>(sa.notes().size()), 1, describe(sa));
+        }
     }
 };
 

@@ -10,10 +10,14 @@ Downloads: [Releases](https://github.com/agentr303/mode-match/releases). Windows
 
 ## Features
 
-- **Spiral**: one turn per octave; dots are the partials heard now (size = loudness, hue = note in circle-of-fifths
-  order, brightness = stability, red halo = outside the song's scale). The song's scale is shaded; when the key heard
-  now differs, its notes are ticked inside the rim. The centre shows the key and chord now and a +-50 cent drift ring.
-  Settings: the note at the top and the range (full, piano, bass, treble...).
+- **Spiral**: one turn per octave; dots are the notes heard now (size = loudness, hue = note in circle-of-fifths
+  order, brightness = stability, red halo = outside the song's scale). Each note's overtones are grouped under it
+  (pitch salience), so a 7th harmonic is not flagged as a wrong note; a dashed ring marks a note carried by its
+  overtones (faint fundamental). The song's scale is shaded; when the key heard now differs, its notes are ticked
+  inside the rim. The centre shows the key and chord now and a +-50 cent drift ring.
+  Settings: the note at the top, the range (full, piano, bass, treble...), and what to show: notes, notes with their
+  harmonics as faint rings, or every spectral peak. A note doubled an octave or a 12th above another at a similar
+  level is taken as harmonics of the lower one. The **?** button in the spiral's corner shows a legend of every symbol.
 - **Song key**: key or mode (all seven), Camelot code, confidence, relative key, runner-up, tuning (cents and A4 in
   Hz), key changes, notes in the song, Camelot wheel. **Scale** names harmonic and melodic minor when the raised
   notes are played; **Copy** puts it on the clipboard for Melodyne / Auto-Tune ("A Harmonic Minor (A B C D E F G#)").
@@ -80,7 +84,8 @@ build-tests/ModeMatchTests_artefacts/Release/ModeMatchTests
 Covers: NuvoDeck's 240-loop key test against both the copied `KeyDetector` and the streaming port (must agree), long
 audio across 30 s blocks, loops replacing (not double counting) the timeline map, stopped transport, state round trip
 (and loading 0.1.0 maps), 7 modes x 12 tonics, no false modes on major/minor material, Camelot codes, spiral peak and
-YIN accuracy in every window, chord qualities, the local-key HMM on a modulation, the percussion mask under noise
+YIN accuracy in every window, harmonics grouped into notes (one tone, a triad, a faint-fundamental bass, eight dense
+notes, noise), chord qualities, the local-key HMM on a modulation, the percussion mask under noise
 bursts, bar positions from the host, phrase evidence for the tonic, and harmonic minor.
 Also: a minor key whose root is only in the bass (under KeyDetector's 100 Hz band) is shown by its bass/chord tonic,
 and real recordings listed in `BassTonicTests` are checked when the file is in the project folder and `ffmpeg` is on

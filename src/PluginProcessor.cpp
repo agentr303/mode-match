@@ -279,6 +279,7 @@ void ModeMatchProcessor::publish(bool withSummary)
     {
         const juce::ScopedLock sl(analyzerLock);
         next.partials = spiral.partials();
+        next.notes = spiral.notes();
         next.pitch = spiral.pitch();
         next.inputLevel = spiral.inputLevel();
         next.localKey = keyAnalyzer.localKey();
@@ -407,6 +408,7 @@ void ModeMatchProcessor::getStateInformation(juce::MemoryBlock& dest)
     state.setProperty("tuneTarget", tuneTarget.load(), nullptr);
     state.setProperty("midiOut", midiOut.load(), nullptr);
     state.setProperty("gpu", gpuEnabled.load(), nullptr);
+    state.setProperty("spiralDisplay", spiralDisplay.load(), nullptr);
     state.setProperty("program", currentProgram, nullptr);
     juce::MemoryOutputStream bins;
     {
@@ -433,6 +435,7 @@ void ModeMatchProcessor::setStateInformation(const void* data, int size)
     setTuneTarget(state.getProperty("tuneTarget", -1));
     midiOut.store(juce::jlimit(0, 2, static_cast<int>(state.getProperty("midiOut", 0))));
     gpuEnabled.store(state.getProperty("gpu", true));
+    setSpiralDisplay(static_cast<rk::SpiralDisplay>(static_cast<int>(state.getProperty("spiralDisplay", 0))));
     currentProgram = juce::jlimit(0, getNumPrograms() - 1, static_cast<int>(state.getProperty("program", 0)));
     if (const auto* block = state.getProperty("bins").getBinaryData())
     {

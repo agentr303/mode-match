@@ -101,7 +101,14 @@ void TopBar::resized()
 void TopBar::showMenu()
 {
     using namespace rk;
-    juce::PopupMenu presetMenu, topMenu, rangeMenu, transposeMenu, midiMenu;
+    juce::PopupMenu presetMenu, topMenu, rangeMenu, showMenu, transposeMenu, midiMenu;
+    const auto display = processor.getSpiralDisplay();
+    showMenu.addItem("Notes (harmonics grouped under their note)", true, display == SpiralDisplay::notes,
+                     [this] { processor.setSpiralDisplay(SpiralDisplay::notes); });
+    showMenu.addItem("Notes + harmonics (as faint rings)", true, display == SpiralDisplay::notesAndHarmonics,
+                     [this] { processor.setSpiralDisplay(SpiralDisplay::notesAndHarmonics); });
+    showMenu.addItem("All peaks (every partial)", true, display == SpiralDisplay::allPeaks,
+                     [this] { processor.setSpiralDisplay(SpiralDisplay::allPeaks); });
     for (int i = 0; i < processor.getNumPrograms(); ++i)
         presetMenu.addItem(processor.getProgramName(i), true, processor.getCurrentProgram() == i, [this, i] { processor.setCurrentProgram(i); syncFromProcessor(); });
     for (int pc = 0; pc < 12; ++pc)
@@ -124,6 +131,7 @@ void TopBar::showMenu()
     menu.addSeparator();
     menu.addSubMenu("Spiral: note at the top", topMenu);
     menu.addSubMenu("Spiral: range", rangeMenu);
+    menu.addSubMenu("Spiral: show", showMenu);
     menu.addSubMenu("Tune mode: transposing instrument", transposeMenu);
     menu.addSubMenu("MIDI out (channel 1)", midiMenu);
     menu.addItem("GPU drawing (OpenGL)", true, processor.getGpuEnabled(), [this]

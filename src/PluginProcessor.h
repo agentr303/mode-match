@@ -25,6 +25,7 @@ struct TimelineCell
 struct Snapshot
 {
     std::vector<rk::Partial> partials;
+    std::vector<rk::Note> notes;
     rk::PitchReading pitch;
     float inputLevel = 0.0f;
     int localKey = -1, chord = -1;
@@ -96,6 +97,8 @@ public:
     void setTuneTarget(int pc) { tuneTarget.store(pc < 0 ? -1 : pc % 12); }
     [[nodiscard]] rk::MidiOut getMidiOut() const { return static_cast<rk::MidiOut>(midiOut.load()); }
     void setMidiOut(rk::MidiOut m) { midiOut.store(static_cast<int>(m)); }
+    [[nodiscard]] rk::SpiralDisplay getSpiralDisplay() const { return static_cast<rk::SpiralDisplay>(spiralDisplay.load()); }
+    void setSpiralDisplay(rk::SpiralDisplay d) { spiralDisplay.store(juce::jlimit(0, 2, static_cast<int>(d))); }
     [[nodiscard]] bool getGpuEnabled() const { return gpuEnabled.load(); }
     void setGpuEnabled(bool on) { gpuEnabled.store(on); }
     [[nodiscard]] juce::String getTrackName() const;
@@ -135,6 +138,7 @@ private:
     std::atomic<bool> clearRequested { false };
     std::atomic<int> topNote { 0 }, rangeIndex { 0 }, transposition { 0 }, tuneTarget { -1 };
     std::atomic<int> midiOut { static_cast<int>(rk::MidiOut::off) };
+    std::atomic<int> spiralDisplay { static_cast<int>(rk::SpiralDisplay::notes) };
     std::atomic<bool> gpuEnabled { true };
     std::atomic<int> openEditors { 0 };
     int currentProgram = 0;

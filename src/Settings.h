@@ -33,6 +33,10 @@ inline constexpr std::array<Transposition, 4> transpositions {{
     { "F instrument (horn, cor anglais)", 7 },
 }};
 
+// What the spiral draws: notes (harmonics grouped under their fundamental), notes with their harmonics as faint rings,
+// or every spectral peak.
+enum class SpiralDisplay { notes = 0, notesAndHarmonics, allPeaks };
+
 // MIDI output (PLAN.md milestone 6): off, a key switch, or the scale held as notes.
 enum class MidiOut { off = 0, keySwitch, scaleNotes };
 

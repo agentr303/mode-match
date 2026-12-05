@@ -72,6 +72,7 @@ void ModeMatchEditor::timerCallback()
     settings.transpose = transposition.semitones;
     settings.transpositionName = juce::String(transposition.name).upToFirstOccurrenceOf(" (", false, false);
     settings.target = processor.getTuneTarget();
+    settings.display = processor.getSpiralDisplay();
     spiral.update(snapshot, mode, processor.getReferenceA4(), settings);
     topBar.update(snapshot);
     if (snapshot.serial != lastSerial)
