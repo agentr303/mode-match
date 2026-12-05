@@ -598,6 +598,365 @@ public:
             if (std::abs(p.midi - 40.0f) < 0.02f)
                 lowFound = true;
         expect(lowFound, "a partial at 40.00 (+-2 cents)");
+
+        beginTest("Every window: 300 Hz, 1 kHz and 3 kHz tones within 1 cent (8192, 4096 and 2048-point frames)");
+        for (const double f : { 300.0, 1000.0, 3000.0 })
+        {
+            Buffer t(static_cast<std::size_t>(rate), 0.0f);
+            addTone(t, rate, f, 0.5f, 0, static_cast<int>(t.size()), 1);
+            rk::SpiralAnalyzer sa;
+            sa.prepare(rate);
+            sa.push(t.data(), static_cast<int>(t.size()));
+            const float expected = static_cast<float>(69.0 + 12.0 * std::log2(f / 440.0));
+            float closest = 99.0f;
+            int near = 0;
+            for (const auto& p : sa.partials())
+            {
+                closest = std::min(closest, std::abs(p.midi - expected));
+                if (std::abs(p.midi - expected) < 0.5f)
+                    ++near;
+            }
+            expectLessThan(closest, 0.01f, juce::String(f) + " Hz within 1 cent");
+            expectEquals(near, 1, juce::String(f) + " Hz: one partial, not one per window");
+        }
+
+        // Harmonic series: harmonics first..last of a note, amplitude amp / n.
+        const auto series = [rate](Buffer& out, double midi, float amp, int first, int last)
+        {
+            const double f0 = 440.0 * std::pow(2.0, (midi - 69.0) / 12.0);
+            for (int n = first; n <= last; ++n)
+            {
+                const double step = 2.0 * juce::MathConstants<double>::pi * f0 * n / rate;
+                for (std::size_t i = 0; i < out.size(); ++i)
+                    out[i] += amp / static_cast<float>(n) * static_cast<float>(std::sin(step * static_cast<double>(i) + n * 0.7));
+            }
+        };
+        const auto run = [rate](const Buffer& audio)
+        {
+            rk::SpiralAnalyzer sa;
+            sa.prepare(rate);
+            sa.push(audio.data(), static_cast<int>(audio.size()));
+            return sa;
+        };
+        const auto describe = [](const rk::SpiralAnalyzer& sa)
+        {
+            juce::String s;
+            for (const auto& n : sa.notes())
+                s << juce::String(n.midi, 2) << (n.inferred ? "(inferred) " : " ");
+            return s.trim();
+        };
+
+        beginTest("Notes: one harmonic tone (C3, 10 harmonics) is one note, its harmonics grouped under it");
+        {
+            Buffer audio(static_cast<std::size_t>(rate), 0.0f);
+            series(audio, 48.0, 0.3f, 1, 10);
+            const auto sa = run(audio);
+            expectEquals(static_cast<int>(sa.notes().size()), 1, describe(sa));
+            if (! sa.notes().empty())
+            {
+                expectWithinAbsoluteError(sa.notes().front().midi, 48.0f, 0.02f, "at C3");
+                expect(! sa.notes().front().inferred, "its fundamental is there");
+            }
+            int grouped = 0;
+            for (const auto& p : sa.partials())
+                if (p.note == 0 && p.harmonic >= 2)
+                    ++grouped;
+            expectGreaterOrEqual(grouped, 8, "harmonics 2..10 belong to it");
+        }
+
+        beginTest("Notes: a C major triad (C3 E3 G3, shared overtones) is three notes and no more");
+        {
+            Buffer audio(static_cast<std::size_t>(rate), 0.0f);
+            for (const double m : { 48.0, 52.0, 55.0 })
+                series(audio, m, 0.15f, 1, 8);
+            const auto sa = run(audio);
+            expectEquals(static_cast<int>(sa.notes().size()), 3, describe(sa));
+            for (const double m : { 48.0, 52.0, 55.0 })
+            {
+                bool hit = false;
+                for (const auto& n : sa.notes())
+                    hit = hit || std::abs(n.midi - static_cast<float>(m)) < 0.05f;
+                expect(hit, "note " + juce::String(m) + " in " + describe(sa));
+            }
+        }
+
+        beginTest("Notes: a bass whose fundamental is 30 dB under its 2nd harmonic is found at C2, marked inferred");
+        {
+            Buffer audio(static_cast<std::size_t>(rate), 0.0f);
+            series(audio, 36.0, 0.4f, 2, 8);
+            series(audio, 36.0, 0.0063f, 1, 1); // the 2nd harmonic is 0.2
+            const auto sa = run(audio);
+            expectEquals(static_cast<int>(sa.notes().size()), 1, describe(sa));
+            if (! sa.notes().empty())
+            {
+                expectWithinAbsoluteError(sa.notes().front().midi, 36.0f, 0.05f, "at C2");
+                expect(sa.notes().front().inferred, "inferred");
+            }
+        }
+
+        // Eight notes, none an octave or a 12th of another (those are taken as harmonics: the known limit).
+        const std::array<double, 8> dense { 36.0, 46.0, 52.0, 57.0, 59.0, 62.0, 63.0, 68.0 };
+        beginTest("Notes: a dense spectrum (8 notes x 12 harmonics) keeps each update well inside its 20 ms");
+        {
+            Buffer audio(static_cast<std::size_t>(2.0 * rate), 0.0f);
+            for (const double m : dense)
+                series(audio, m, 0.08f, 1, 12);
+            rk::SpiralAnalyzer sa;
+            sa.prepare(rate);
+            sa.push(audio.data(), static_cast<int>(rate)); // fill the frames
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            sa.push(audio.data() + static_cast<int>(rate), static_cast<int>(rate)); // 50 updates
+            const double perUpdate = (juce::Time::getMillisecondCounterHiRes() - start) / 50.0;
+            logMessage(juce::String(static_cast<int>(sa.partials().size())) + " partials, " + juce::String(static_cast<int>(sa.notes().size()))
+                       + " notes, " + juce::String(perUpdate, 3) + " ms per update (FFTs included): " + describe(sa));
+            expectLessThan(perUpdate, 10.0, "ms per update");
+            int hits = 0;
+            for (const double m : dense)
+                for (const auto& n : sa.notes())
+                    if (std::abs(n.midi - static_cast<float>(m)) < 0.05f)
+                    {
+                        ++hits;
+                        break;
+                    }
+            expectGreaterOrEqual(hits, 7, "of the 8 notes found: " + describe(sa));
+            for (const auto& n : sa.notes())
+                expectGreaterOrEqual(n.midi, 35.5f, "no phantom root below the chord");
+        }
+
+        beginTest("Notes: a pure loud sine is a note; a lone quiet peak beside a note is not");
+        {
+            Buffer sine(static_cast<std::size_t>(rate), 0.0f);
+            series(sine, 69.0, 0.5f, 1, 1);
+            const auto pure = run(sine);
+            expectEquals(static_cast<int>(pure.notes().size()), 1, describe(pure));
+
+            Buffer mixed(static_cast<std::size_t>(rate), 0.0f);
+            series(mixed, 48.0, 0.3f, 1, 8);
+            series(mixed, 73.3, 0.004f, 1, 1); // ~ -40 dB, not on a harmonic of C3
+            const auto sa = run(mixed);
+            expectEquals(static_cast<int>(sa.notes().size()), 1, describe(sa));
+        }
+    }
+};
+
+// ================================================================================================================
+// Chord qualities, HMM smoothing, the percussion mask, bar positions, phrase evidence and the tuning scale.
+class AnalysisExtrasTests final : public juce::UnitTest
+{
+public:
+    AnalysisExtrasTests() : juce::UnitTest("Chords, smoothing and scales", "ModeMatch") {}
+
+    static double hz(double midi) { return 440.0 * std::pow(2.0, (midi - 69.0) / 12.0); }
+
+    // Streams audio without a timeline and returns the analyser (for its current chord and local key).
+    static void feed(rk::KeyAnalyzer& a, const Buffer& audio, double)
+    {
+        rk::HostPosition none;
+        for (int i = 0; i < static_cast<int>(audio.size()); i += 512)
+        {
+            const int n = juce::jmin(512, static_cast<int>(audio.size()) - i);
+            double e = 0.0;
+            for (int k = 0; k < n; ++k)
+                e += static_cast<double>(audio[static_cast<std::size_t>(i + k)]) * audio[static_cast<std::size_t>(i + k)];
+            a.process(audio.data() + i, n, none, e, 1, true);
+        }
+    }
+
+    void runTest() override
+    {
+        const double rate = 48000.0;
+
+        beginTest("Chord qualities: major, minor, 7, diminished, sus4");
+        {
+            struct Case { rk::ChordQuality q; std::array<int, 4> steps; int count; };
+            const Case cases[] = { { rk::ChordQuality::major, { 0, 4, 7, 0 }, 3 },
+                                   { rk::ChordQuality::minor, { 0, 3, 7, 0 }, 3 },
+                                   { rk::ChordQuality::dominant7, { 0, 4, 7, 10 }, 4 },
+                                   { rk::ChordQuality::diminished, { 0, 3, 6, 0 }, 3 },
+                                   { rk::ChordQuality::sus4, { 0, 5, 7, 0 }, 3 } };
+            for (const int root : { 0, 5, 10 })
+                for (const auto& c : cases)
+                {
+                    Buffer audio(static_cast<std::size_t>(3.0 * rate), 0.0f);
+                    for (int i = 0; i < c.count; ++i)
+                        addTone(audio, rate, hz(60 + root + c.steps[static_cast<std::size_t>(i)]), 0.12f, 0, static_cast<int>(audio.size()));
+                    addTone(audio, rate, hz(36 + root), 0.3f, 0, static_cast<int>(audio.size()));
+                    rk::KeyAnalyzer a;
+                    a.prepare(rate);
+                    feed(a, audio, rate);
+                    const int expected = rk::chordIndex(root, c.q);
+                    expectEquals(rk::chordName(a.currentChord()), rk::chordName(expected));
+                }
+        }
+
+        beginTest("Local key HMM: a modulation from C major to Eb major is followed, once");
+        {
+            Buffer audio;
+            for (int i = 0; i < 12; ++i)
+            {
+                const auto l = keyLoop(i < 6 ? 0 : 3, false, 0.0, rate); // 12 s of C major, then 12 s of Eb major
+                audio.insert(audio.end(), l.begin(), l.end());
+            }
+            const auto s = hostSummary(audio, rate, 120.0);
+            rk::KeyAnalyzer a;
+            a.prepare(rate);
+            feed(a, audio, rate);
+            expectEquals(rk::keyLongName(a.localKey()), juce::String("Eb major"), "local key at the end");
+            expectEquals(s.keyChanges, 1, "one key change on the key map");
+        }
+
+        beginTest("Local key: a noisy intro of half-second scraps in five keys does not count as key changes");
+        {
+            Buffer audio;
+            const int scrap = static_cast<int>(0.5 * rate);
+            for (int i = 0; i < 8; ++i) // 4 s: D major, A minor, F major, B major, Eb major, ...
+            {
+                const int keys[] = { 2, 9, 5, 11, 3 };
+                const auto l = keyLoop(keys[i % 5], i % 5 == 1, 0.0, rate);
+                audio.insert(audio.end(), l.begin(), l.begin() + scrap);
+            }
+            for (int i = 0; i < 10; ++i) // then 20 s of G major
+            {
+                const auto l = keyLoop(7, false, 0.0, rate);
+                audio.insert(audio.end(), l.begin(), l.end());
+            }
+            const auto s = hostSummary(audio, rate, 120.0);
+            expectEquals(s.keyChanges, 0, "no key changes");
+            rk::KeyAnalyzer a;
+            a.prepare(rate);
+            feed(a, audio, rate);
+            expectEquals(rk::keyLongName(a.localKey()), juce::String("G major"), "local key at the end");
+        }
+
+        beginTest("OnlineViterbi: the lead over the runner-up grows with evidence and stops at the switch cost");
+        {
+            rk::OnlineViterbi v;
+            v.reset(3);
+            for (int t = 0; t < 20; ++t)
+                v.step([](int st) { return st == 0 ? 0.0 : -1.0; }, [](int, int) { return 5.0; });
+            expectWithinAbsoluteError(v.lead(), 6.0, 1.0e-9, "switch cost plus one frame");
+        }
+
+        beginTest("OnlineViterbi: a new state takes over once its evidence outweighs the switch cost");
+        {
+            rk::OnlineViterbi v;
+            v.reset(2);
+            int switchedAt = -1;
+            for (int t = 0; t < 40; ++t)
+            {
+                const int obs = t < 10 ? 0 : 1;
+                const int s = v.step([obs](int st) { return st == obs ? 0.0 : -1.0; }, [](int, int) { return 5.0; });
+                if (s == 1 && switchedAt < 0)
+                    switchedAt = t;
+            }
+            expectEquals(switchedAt, 15, "switch after 5 frames of the new state's evidence (cost 5, 1 per frame)");
+        }
+
+        beginTest("Percussion mask: noise bursts on every 8th note do not move the key or the chords");
+        {
+            Buffer audio;
+            for (int i = 0; i < 8; ++i)
+            {
+                const auto l = keyLoop(7, false, 0.0, rate); // G major
+                audio.insert(audio.end(), l.begin(), l.end());
+            }
+            juce::Random random(42);
+            const int step = static_cast<int>(0.25 * rate), burst = static_cast<int>(0.05 * rate);
+            for (int start = 0; start + burst < static_cast<int>(audio.size()); start += step)
+                for (int i = 0; i < burst; ++i)
+                    audio[static_cast<std::size_t>(start + i)] += 0.6f * (random.nextFloat() * 2.0f - 1.0f) * (1.0f - static_cast<float>(i) / burst);
+            rk::KeyAnalyzer a;
+            a.prepare(rate);
+            feed(a, audio, rate);
+            expectEquals(rk::keyLongName(a.localKey()), juce::String("G major"), "local key");
+            const auto s = a.computeSummary();
+            expectEquals(s.displayName(), juce::String("G major"), "song key");
+            int inKey = 0, total = 0;
+            for (const auto& [i, b] : a.bins())
+                if (b.chord >= 0)
+                {
+                    ++total;
+                    const int root = rk::chordRoot(b.chord);
+                    if (root == 7 || root == 0 || root == 2)
+                        ++inKey;
+                }
+            logMessage("chords on I / IV / V: " + juce::String(inKey) + " of " + juce::String(total));
+            expectGreaterOrEqual(inKey, total * 9 / 10, "at least 90 % of the chords are G, C or D");
+        }
+
+        beginTest("Bars from the host's bar lines (3/4, first bar line at beat 1)");
+        {
+            const auto loop = keyLoop(0, false, 0.0, rate);
+            rk::KeyAnalyzer a;
+            a.prepare(rate);
+            const double bpm = 120.0;
+            for (int i = 0; i < static_cast<int>(loop.size()); i += 512)
+            {
+                const int n = juce::jmin(512, static_cast<int>(loop.size()) - i);
+                rk::HostPosition pos;
+                pos.hasTimeline = pos.playing = true;
+                pos.bpm = bpm;
+                pos.seconds = i / rate;
+                pos.ppq = 1.0 + pos.seconds * bpm / 60.0;
+                pos.beatsPerBar = 3;
+                pos.hasBarStart = true;
+                pos.barStartPpq = 1.0 + 3.0 * std::floor((pos.ppq - 1.0) / 3.0);
+                a.process(loop.data() + i, n, pos, 1.0, 1, true);
+            }
+            bool allRight = true;
+            for (const auto& [index, b] : a.bins())
+                if (b.weight > 0.0f)
+                    allRight = allRight && b.beatsPerBar == 3 && b.barBeat == (index - 1) % 3;
+            expect(allRight, "beat in bar counted from the bar line");
+        }
+
+        beginTest("Phrase evidence breaks a tie between two tonics; without it the old weights stand");
+        {
+            rk::ModeInputs in;
+            for (int pc : { 0, 2, 4, 5, 7, 9, 11 })
+                in.chroma[static_cast<std::size_t>(pc)] = in.presence[static_cast<std::size_t>(pc)] = 1.0 / 7.0;
+            in.bass[0] = in.bass[9] = 1.0;
+            in.chordRoots[0] = in.chordRoots[9] = 1.0;
+            const auto without = rk::detectMode(in);
+            in.phraseRoots[9] = 1.0;
+            const auto with = rk::detectMode(in);
+            expectEquals(rk::noteName(without.tonic), juce::String("C"), "tie: the first candidate (as before)");
+            expectEquals(rk::noteName(with.tonic), juce::String("A"), "phrase starts / ends on A");
+        }
+
+        beginTest("Scale for tuning: harmonic minor when the raised 7th is played");
+        {
+            const auto minor = streamSummary(keyLoop(9, true, 0.0, rate), rate); // A minor, i iv V i: the V has G#
+            expectEquals(minor.tuningScale().name(), juce::String("A Harmonic Minor"));
+            expect(std::find(minor.tuningScale().notes.begin(), minor.tuningScale().notes.end(), 8) != minor.tuningScale().notes.end(), "G# in the scale");
+            expectEquals(minor.tuningScale().clipboardText(), juce::String("A Harmonic Minor (A B C D E F G#)"));
+            const auto major = streamSummary(keyLoop(0, false, 0.0, rate), rate);
+            expectEquals(major.tuningScale().name(), juce::String("C Major"));
+        }
+
+        beginTest("Saved maps from 0.1.0 (RKT1) still load");
+        {
+            juce::MemoryOutputStream out;
+            out.writeInt(0x524b5431);
+            out.writeInt(1);
+            out.writeInt(0);
+            rk::TimelineBin b;
+            b.fine[0] = 1.0f;
+            out.write(b.fine.data(), sizeof(float) * b.fine.size());
+            out.write(b.bass.data(), sizeof(float) * b.bass.size());
+            out.write(b.fund.data(), sizeof(float) * b.fund.size());
+            for (double v : { 1.0, 0.0, 1.0, 1.0, 1.0, 0.0 })
+                out.writeDouble(v);
+            out.writeInt(0);
+            out.writeInt(0);
+            out.writeFloat(1.0f);
+            rk::KeyAnalyzer a;
+            a.prepare(rate);
+            juce::MemoryInputStream in(out.getData(), out.getDataSize(), false);
+            expect(a.readFrom(in), "RKT1 reads");
+            expectEquals(static_cast<int>(a.bins().size()), 1);
+            expectEquals(a.bins().begin()->second.barBeat, -1, "no bar position in old maps");
+        }
     }
 };
 
@@ -606,6 +965,7 @@ static TimelineTests timelineTests;
 static BassTonicTests bassTonicTests;
 static ModeTests modeTests;
 static SpiralTests spiralTests;
+static AnalysisExtrasTests analysisExtrasTests;
 
 struct ConsoleLogger final : juce::Logger
 {

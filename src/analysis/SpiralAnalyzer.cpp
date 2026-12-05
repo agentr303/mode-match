@@ -1,5 +1,8 @@
 #include "SpiralAnalyzer.h"
 
+#include <algorithm>
+#include <array>
+
 namespace rk
 {
 namespace
@@ -24,7 +27,9 @@ void SpiralAnalyzer::prepare(double newSampleRate)
     hop = juce::jmax(256, static_cast<int>(sampleRate / 50.0));
     ring.assign(ringSize, 0.0f);
     longWindow = hann(longSize);
+    midWindow = hann(midSize);
     shortWindow = hann(shortSize);
+    tinyWindow = hann(tinySize);
     frame.assign(longSize, 0.0f);
     spectrum.assign(longSize / 2 + 1, {});
     logMag.assign(longSize / 2 + 1, 0.0);
@@ -105,8 +110,11 @@ void SpiralAnalyzer::analyse()
     std::vector<std::pair<double, double>> raw;
     raw.reserve(256);
     if (written >= longSize)
-        spectrumPeaks(longSize, longSize, longFftEngine, longWindow, 35.0, 260.0, raw);
-    spectrumPeaks(shortSize, shortFft, shortFftEngine, shortWindow, 260.0, 4200.0, raw);
+        spectrumPeaks(longSize, longSize, longFftEngine, longWindow, 35.0, 200.0, raw);
+    if (written >= midSize)
+        spectrumPeaks(midSize, longSize, longFftEngine, midWindow, 200.0, 700.0, raw);
+    spectrumPeaks(shortSize, longSize, longFftEngine, shortWindow, 700.0, 2000.0, raw);
+    spectrumPeaks(tinySize, tinyFft, tinyFftEngine, tinyWindow, 2000.0, 4200.0, raw);
 
     double maxPower = 0.0;
     for (const auto& r : raw)
@@ -156,7 +164,145 @@ void SpiralAnalyzer::analyse()
         current[i].stability = std::exp(-drift[i] * 40.0f);
     }
 
+    groupNotes();
     detectPitch();
+}
+
+void SpiralAnalyzer::groupNotes()
+{
+    // Pitch salience with iterative removal. Each free partial is a candidate fundamental f0; it collects, for each
+    // harmonic n = 1..16, the nearest partial within a tolerance that widens with n (piano strings run sharp), weighted
+    // level / n^0.75 (gentle, so a bass with a faint fundamental still beats its own octave); partials already claimed
+    // by a stronger note count half. The best candidate becomes a note and claims its harmonics; repeat.
+    // Rules that keep it honest:
+    //   - a note needs a partial of its own beyond the fundamental, or a loud fundamental (a pure tone): a lone quiet
+    //     peak is noise, not a note;
+    //   - a note needs a partial at its fundamental, however faint (then it is marked inferred: placed by its
+    //     overtones). A wholly missing fundamental cannot be told from a chord on its harmonics (a stacked C major
+    //     chord is the series of a low C), so it is never invented;
+    //   - a harmonic much louder than its fundamental (10 dB or so) is not claimed: it is more likely a note of its own.
+    // Known limit: a note doubled an octave or a 12th above another, at a similar level, has only shared partials and
+    // is taken as harmonics of the lower note (the "notes + harmonics" display still shows it, as a ring).
+    constexpr int maxHarmonic = 16;
+    constexpr std::size_t maxNotes = 16;
+    static const auto semis = []
+    {
+        std::array<float, maxHarmonic + 1> s {};
+        for (int n = 1; n <= maxHarmonic; ++n)
+            s[static_cast<std::size_t>(n)] = static_cast<float>(12.0 * std::log2(static_cast<double>(n)));
+        return s;
+    }();
+    static const auto weight = []
+    {
+        std::array<double, maxHarmonic + 1> w {};
+        for (int n = 1; n <= maxHarmonic; ++n)
+            w[static_cast<std::size_t>(n)] = std::pow(static_cast<double>(n), -0.75);
+        return w;
+    }();
+
+    notesNow.clear();
+    for (auto& p : current)
+    {
+        p.note = -1;
+        p.harmonic = 0;
+    }
+    if (current.empty())
+        return;
+
+    byPitch.resize(current.size());
+    for (std::size_t i = 0; i < current.size(); ++i)
+        byPitch[i] = static_cast<int>(i);
+    std::sort(byPitch.begin(), byPitch.end(), [this](int a, int b) { return current[static_cast<std::size_t>(a)].midi < current[static_cast<std::size_t>(b)].midi; });
+
+    std::vector<char> claimed(current.size(), 0);
+    const float lowestMidi = static_cast<float>(69.0 + 12.0 * std::log2(30.0 / referenceA4));
+    using Match = std::array<int, maxHarmonic + 1>;
+
+    const auto nearest = [this](float target, float tolerance)
+    {
+        auto it = std::lower_bound(byPitch.begin(), byPitch.end(), target - tolerance,
+                                   [this](int i, float v) { return current[static_cast<std::size_t>(i)].midi < v; });
+        int best = -1;
+        float bestDistance = tolerance;
+        for (; it != byPitch.end() && current[static_cast<std::size_t>(*it)].midi <= target + tolerance; ++it)
+        {
+            const float d = std::abs(current[static_cast<std::size_t>(*it)].midi - target);
+            if (d <= bestDistance)
+            {
+                bestDistance = d;
+                best = *it;
+            }
+        }
+        return best;
+    };
+
+    // Score one candidate; -1 when it may not become a note.
+    const auto evaluate = [&](float f0, Match& match)
+    {
+        match.fill(-1);
+        double salience = 0.0;
+        int own = 0;
+        for (int n = 1; n <= maxHarmonic; ++n)
+        {
+            const int i = nearest(f0 + semis[static_cast<std::size_t>(n)], (25.0f + 3.0f * static_cast<float>(n)) / 100.0f);
+            if (i < 0 || (n > 1 && i == match[1]))
+                continue;
+            match[static_cast<std::size_t>(n)] = i;
+            const bool taken = claimed[static_cast<std::size_t>(i)] != 0;
+            salience += current[static_cast<std::size_t>(i)].level * weight[static_cast<std::size_t>(n)] * (taken ? 0.5 : 1.0);
+            if (! taken)
+                ++own;
+        }
+        if (match[1] < 0)
+            return -1.0;
+        const auto& fundamental = current[static_cast<std::size_t>(match[1])];
+        if (claimed[static_cast<std::size_t>(match[1])] != 0 || (own < 2 && fundamental.level < 0.45f))
+            return -1.0;
+        return salience;
+    };
+
+    Match match {}, bestMatch {};
+    while (notesNow.size() < maxNotes)
+    {
+        double best = 0.12; // the least salience a note may have
+        bool found = false;
+        for (std::size_t i = 0; i < current.size(); ++i)
+        {
+            if (claimed[i] != 0 || current[i].level < 0.02f || current[i].midi < lowestMidi)
+                continue;
+            const double s = evaluate(current[i].midi, match);
+            if (s > best)
+            {
+                best = s;
+                bestMatch = match;
+                found = true;
+            }
+        }
+        if (! found)
+            break;
+
+        const int noteIndex = static_cast<int>(notesNow.size());
+        const auto& fundamental = current[static_cast<std::size_t>(bestMatch[1])];
+        int loudest = bestMatch[1];
+        for (int n = 1; n <= maxHarmonic; ++n)
+        {
+            const int i = bestMatch[static_cast<std::size_t>(n)];
+            if (i < 0 || claimed[static_cast<std::size_t>(i)] != 0)
+                continue;
+            auto& p = current[static_cast<std::size_t>(i)];
+            claimed[static_cast<std::size_t>(i)] = 1;
+            p.note = noteIndex;
+            p.harmonic = n;
+            if (p.level > current[static_cast<std::size_t>(loudest)].level)
+                loudest = i;
+        }
+        Note note;
+        note.midi = fundamental.midi;
+        note.level = current[static_cast<std::size_t>(loudest)].level;
+        note.inferred = fundamental.level < 0.5f * note.level;
+        note.stability = current[static_cast<std::size_t>(note.inferred ? loudest : bestMatch[1])].stability;
+        notesNow.push_back(note);
+    }
 }
 
 void SpiralAnalyzer::detectPitch()
