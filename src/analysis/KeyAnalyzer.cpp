@@ -555,13 +555,20 @@ void KeyAnalyzer::updateLocalKeyAndChord(const Chroma& frameChroma, const Chroma
     // evidence: 4 s to a neighbour on the Camelot wheel, plus 0.2 s per further step (5 s at the far side). The relative
     // key (same Camelot number) costs 6 s: it shares every note, so a brief lean towards it at a chord change is not a
     // modulation.
+    // Every key starts level, so until one key has a clear lead the answer is a guess that can flip on a single frame.
+    // It is held back (-1: no key) until the leader is ahead of every other key by the cheapest switch (4 s), the
+    // evidence it would have needed to take over from an established key. From then on the switch costs do the work.
     if (rawLocalKey >= 0)
-        smoothedLocalKey = keyHmm.step([this](int st) { return st == rawLocalKey ? 0.0 : -1.0; },
+    {
+        const int leader = keyHmm.step([this](int st) { return st == rawLocalKey ? 0.0 : -1.0; },
                                        [framesPerSecond](int from, int to)
                                        {
                                            const int d = camelotDistance(from, to);
                                            return framesPerSecond * (d == 0 ? 6.0 : 3.8 + 0.2 * d);
                                        });
+        if (smoothedLocalKey >= 0 || keyHmm.lead() >= framesPerSecond * 4.0 - 1.0e-6)
+            smoothedLocalKey = leader;
+    }
 }
 
 KeySummary KeyAnalyzer::computeSummary() const

@@ -83,7 +83,7 @@ inline int camelotDistance(int a, int b)
 class OnlineViterbi
 {
 public:
-    void reset(int states) { score.assign(static_cast<std::size_t>(states), 0.0); started = false; best = -1; }
+    void reset(int states) { score.assign(static_cast<std::size_t>(states), 0.0); started = false; best = -1; topLead = 0.0; }
     template <typename Emission, typename SwitchCost>
     int step(Emission&& emission, SwitchCost&& switchCost)
     {
@@ -98,25 +98,37 @@ public:
                         b = std::max(b, score[static_cast<std::size_t>(from)] - switchCost(from, s));
             next[static_cast<std::size_t>(s)] = b + emission(s);
         }
-        double top = -1.0e300;
+        double top = -1.0e300, second = -1.0e300;
         best = 0;
         for (int s = 0; s < n; ++s)
-            if (next[static_cast<std::size_t>(s)] > top)
+        {
+            const double v = next[static_cast<std::size_t>(s)];
+            if (v > top)
             {
-                top = next[static_cast<std::size_t>(s)];
+                second = top;
+                top = v;
                 best = s;
             }
+            else if (v > second)
+                second = v;
+        }
+        topLead = n > 1 ? top - second : 0.0;
         for (int s = 0; s < n; ++s)
             score[static_cast<std::size_t>(s)] = juce::jmax(next[static_cast<std::size_t>(s)] - top, -1.0e6); // keep it bounded
         started = true;
         return best;
     }
     [[nodiscard]] int state() const { return best; }
+    // How far the best path's end is ahead of the runner-up. Every state starts level, so early on a rival trails only
+    // by the frames it missed; the lead reaches the switch cost once the best state's evidence would have paid for a
+    // switch, and stops a frame past it (a rival can always follow the best path and switch).
+    [[nodiscard]] double lead() const { return topLead; }
 
 private:
     std::vector<double> score, next;
     bool started = false;
     int best = -1;
+    double topLead = 0.0;
 };
 
 // The scale to tune to (PLAN.md 2, "Scale for tuning"): a mode, or major / natural / harmonic / melodic minor.

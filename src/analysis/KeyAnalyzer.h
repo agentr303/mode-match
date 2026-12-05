@@ -86,7 +86,7 @@ struct TimelineBin
     double samples = 0.0;                // audio samples filed here
     double seconds = 0.0;                // host time at this bin
     int pass = -1;                       // which pass over the timeline wrote it
-    int localKey = -1;                   // key index heard here (smoothed)
+    int localKey = -1;                   // key index heard here (smoothed; -1 until one key has a clear lead)
     int chord = -1;                      // chord: root + 12 * quality (ChordQuality)
     float weight = 0.0f;                 // total peak weight
     int bar = -1, barBeat = -1;          // bar number and beat within it (host timeline only, else -1)

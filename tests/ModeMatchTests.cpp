@@ -688,6 +688,38 @@ public:
             expectEquals(s.keyChanges, 1, "one key change on the key map");
         }
 
+        beginTest("Local key: a noisy intro of half-second scraps in five keys does not count as key changes");
+        {
+            Buffer audio;
+            const int scrap = static_cast<int>(0.5 * rate);
+            for (int i = 0; i < 8; ++i) // 4 s: D major, A minor, F major, B major, Eb major, ...
+            {
+                const int keys[] = { 2, 9, 5, 11, 3 };
+                const auto l = keyLoop(keys[i % 5], i % 5 == 1, 0.0, rate);
+                audio.insert(audio.end(), l.begin(), l.begin() + scrap);
+            }
+            for (int i = 0; i < 10; ++i) // then 20 s of G major
+            {
+                const auto l = keyLoop(7, false, 0.0, rate);
+                audio.insert(audio.end(), l.begin(), l.end());
+            }
+            const auto s = hostSummary(audio, rate, 120.0);
+            expectEquals(s.keyChanges, 0, "no key changes");
+            rk::KeyAnalyzer a;
+            a.prepare(rate);
+            feed(a, audio, rate);
+            expectEquals(rk::keyLongName(a.localKey()), juce::String("G major"), "local key at the end");
+        }
+
+        beginTest("OnlineViterbi: the lead over the runner-up grows with evidence and stops at the switch cost");
+        {
+            rk::OnlineViterbi v;
+            v.reset(3);
+            for (int t = 0; t < 20; ++t)
+                v.step([](int st) { return st == 0 ? 0.0 : -1.0; }, [](int, int) { return 5.0; });
+            expectWithinAbsoluteError(v.lead(), 6.0, 1.0e-9, "switch cost plus one frame");
+        }
+
         beginTest("OnlineViterbi: a new state takes over once its evidence outweighs the switch cost");
         {
             rk::OnlineViterbi v;
